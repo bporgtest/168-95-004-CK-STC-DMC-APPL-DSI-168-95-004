@@ -1,4 +1,4 @@
-/*  5/03/04
+/*
 |========================================================================
 |
 |  DMC.C -  Dual Motor Controller
@@ -12,7 +12,7 @@
 |  This board is used on the AccuRay Patient Table product.
 |
 |  Created:   7/29/03   S. Taylor
-|  Updated:   7/29/03   S. Taylor
+|  Updated:  12/31/08   S. Taylor
 |
 |  Tools:
 |     Keil C-compiler, Cygnal IDE
@@ -48,15 +48,16 @@
 
 #include <stdio.h>       // printf...
 #include <ctype.h>       // toupper...
-#include "regf040.h"	 // SFR declarations
+#include "regf040.h"     // SFR declarations
 #include "dmc_uart.h"     // UART.C routines
 #include "dmc_can.h"      // CAN.C routines
 #include "dmc_cfg.h"      // CFG routines
-#include "dmc_mtr.h"      // Motor routines
 
-#define DAMP_C           // We are inside DAMP.C
+#define DMC_C           // We are inside DMC.C
 #include "dmc.h"        // global defines
 #include "dmc_hst.h"    // HS temp sensor convert table
+
+#include "dmc_mtr.h"      // Motor routines
 
 
 //  *** Global Values ***
@@ -67,7 +68,6 @@ BYTE xdata  old_rotsw;
 
 #if ENB_PWR_FAIL
 void wait_cp0(void);
-void nv_restore(void);
 void nv_save(void);
 void nv_store(void);
 void nv_erase(void);
@@ -85,8 +85,6 @@ void delay(int dly);
 |-------------------------------------------
 */
 void main (void) {
-//     BYTE i;
-//    WORD w_temp;
     static xdata BYTE task_num = 0;
     static xdata BYTE sec_scaler = 0;
     static xdata BYTE MPRT_timer = 0x00;
@@ -125,12 +123,18 @@ void main (void) {
         /* Execute Software Reset if commanded */
         /* (first wait for CAN TX to complete) */
         if(sw_rst_flg && !can_tx_busy) {
-            do_sw_reset();
+            sw_rst_flg = 0;
+
+            if(service_mode)  // only allowed in service mode
+                do_sw_reset();
         }
+
 
         if(task_flg){   /* every 10msec */
 
             task_flg = 0;
+
+
 
             can_tmr_task(); /* time for CAN timer task */
 
@@ -151,6 +155,27 @@ void main (void) {
                 case 1:
                     W();print_mtr_error_messages(1);    // Motor#1
                     W();print_mtr_debug_messages(1);
+#if ENB_EVT_TEST
+                // Watch for rising edges of HOME Sensor and 
+                //  HOME_EVENT occurances - we should always get both.
+                // 
+                // If we see a rise in Home status, then we need to also
+                // see an event occur within at least 10msec.
+                //
+                if(INT0_event_db2){  // Did Home Sensor Rise?
+                    INT0_event_db3 = 1;   // delay 10msec
+                    INT0_event_db2 = 0;
+                }
+                else if(INT0_event_db3){  // wait 10msec before check..
+                    if(!INT0_event_db1){
+                        W();printf("\nHome Fault Evcnt:%u HmCnt:%u", home_event_cnt, home_rise_cnt);
+                        if(mtr1_st[MTR_USER_CMD] == CMD_RUN)
+                            set_mtr_user_cmd(0, CMD_STOP);
+                    }
+                    INT0_event_db1 = 0;
+                    INT0_event_db3 = 0;
+                }
+#endif
                     break;
 
                 case 2:
@@ -167,7 +192,7 @@ void main (void) {
                       ||  (mtr2_st[MTR_STATUS] & ST_IN_MOTION)) {
                         motor_idling_time = 0;
                     }
-                    // 30 secs after motions stop - save NV                 
+                    // 30 secs after motions stop - save NV
                     if (timer_1sec_tick) {
                         timer_1sec_tick = 0;
                         if (motor_idling_time < mtr1_st[GBLp_POS_UPD_TMR]) {
@@ -192,6 +217,7 @@ void main (void) {
                         sec_scaler = 0;
                         if (!(config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIPS))
                             BLINK_LED_N = ~BLINK_LED_N; //Toggle LED 1/0 from main loop.
+
                     }   /* end 250msec tasks */
 
                     /* Board Temperature (processor die) */
@@ -234,6 +260,10 @@ void init(void){
     IP = 0x00;           /* all low priority */
     EIP1 = 0x00;
     EIP2 = 0x00;
+
+
+    SFRPAGE = 0;
+    RSTSRC = 0x02;      // enable VDDMON reset (add V0.29)
 
     //  Configure I/O pins
     SFRPAGE = CONFIG_PAGE;        //Port SFR's on Configuration page (0xF)
@@ -319,14 +349,6 @@ void init(void){
 
     cfg_init();      /* load config[] values */
 
-#if 0  // no longer needed (part of cfg_init())
-    if(config[CFG_DB_RATE]==0xFFFF && config[CFG_SERNO]==0xFFFF){//ver0.18_#3 auto_NV_def_load
-        W();printf("\nAuto-Loading CONFIG defaults...");
-        for(addr=0; addr<CONFIG_SIZE-1; addr++)
-            config[addr] = cfg_def[addr];
-        W();cfg_save();  /* copy to FLASH sector */
-    }
-#endif
 
     W();            //ver0.19_#1  Strobe Watchdog timer.
     analog_init();  //              Init Analog systems
@@ -395,17 +417,19 @@ void Timer0_ISR (void) interrupt 1
 
     if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP2)
         BLINK_LED_N=0; //tmr0_isr
+
     SFRPAGE = 0x00;             // Port SFR's on page (0x0)
-    update_motor_position();    // Also polls for Motor Over-Current where CPx is true.
+    // V0.30 - read stat registers before calling update_motor_position()
               rd_cpld(M1_STAT);
     M1_stat = rd_cpld(M2_STAT);
     M2_stat = rd_cpld(0x00);
+    update_motor_position();    // Also polls for Motor Over-Current where CPx is true.
     if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP2)
         BLINK_LED_N=1; //tmr0_isr
 
-    if (M1_stat & STAT__7) 
-        hw_drv_en=1; 
-    else 
+    if (M1_stat & STAT__7)
+        hw_drv_en=1;
+    else
         hw_drv_en=0; //ver0.18_#5  hardware flag
 
     if (!timer_1msec) {
@@ -424,19 +448,24 @@ void Timer0_ISR (void) interrupt 1
         //  Execute mtr_update(0) & mtr_update(1) separately and once per 5msec.
         //  mtr_update(1) will execute 2msec after execution of mtr_update(0).
         //
-//        if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP2) 
-//            COM_LED_N=0; //mtr(0)
+        if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP2)
+            BLINK_LED_N=0; //mtr(0)
         mtr_update(0);
-//        if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP2) 
-//            COM_LED_N=1; //mtr(0)
+        if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP2)
+            BLINK_LED_N=1; //mtr(0)
     }
     else {
         timer_1msec--;
-        if (timer_1msec==0x02)
+        if (timer_1msec==0x02) {
+            if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP2)
+                BLINK_LED_N=0; //mtr(0)
             mtr_update(1);
+            if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP2)
+                BLINK_LED_N=1; //mtr(0)
+        }
     }
     /* Update CPLD registers and PWM cmds */
-    update_uC_peripherals();  
+    update_uC_peripherals();
 }
 
 
@@ -451,37 +480,60 @@ void Timer0_ISR (void) interrupt 1
 */
 void CP0_ISR (void) interrupt 10
 {
-    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)  BLINK_LED_N=0; // CP0_isr
+
+
     EA = 0;   /* disable all interrupts */
-    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)  BLINK_LED_N=1; // CP0_isr
+    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)
+        BLINK_LED_N=0; // CP0_isr
+
+    // make sure motors are OFF (V0.29)
+    if((M1_cntl_r & MTR_EN)
+      || (M2_cntl_r & MTR_EN)) {
+        wr_cpld(M1_CNTL, MTR_OFF);
+        wr_cpld(M2_CNTL, MTR_OFF);
+        pf_err_flg = 1;     // pfail occurred while running - declare fault on resume
+        // Note: this adds about 10usec.
+    }
+    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)
+        BLINK_LED_N=1; // CP0_isr
 
     /* Save critical values in NV */
     WW();nv_save();
 
-    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)  BLINK_LED_N=0; // CP0_isr
+    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)
+        BLINK_LED_N=0; // CP0_isr
     SFRPAGE = CPT0_PAGE;   /* 1 */
     CPT0CN &= ~0x10;  /* clear IRQ flag */
-    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)  BLINK_LED_N=1; // CP0_isr
+
+
+    // Print debug message (not-ISR version) (V0.27)
+    send_str("\nPfail..");
 
     /* Normally we will loose power soon and we want to stay here
      | until power has failed completely (voltage monitor will
-     | assert reset.   However if the source of this interrupt
+     | assert reset).   However if the source of this interrupt
      | was a false alarm due to a power glitch, then we need
-     | to recover and resume normal operations.
+     | to recover and resume normal operations.   Note: if motions
+     | were active, then some loss of operations will ensue..
      */
     wait_cp0();  /* wait until 24V comes backup fully (or die here!) */
-    EA = 1;
 
+    send_str(" Resume\n");  // V0.27
+
+    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)
+        BLINK_LED_N=1; // CP0_isr
     /* resume original operations */
+    EA = 1;
 }
 
 /*
 |------------------------------------------------------
 |   WAIT_CP0()  - wait for 24V power to come up
 |
-|   This routine waits for 24V power to come up past 
+|   This routine waits for 24V power to come up past
 |   the CP0 threshold of 18.0V, then waits an additional
-|   35msec to ensure it is fully up.
+|   35msec to ensure it is fully up.    It is used
+|   both at startup and shutdown.
 |------------------------------------------------------
 */
 void wait_cp0(void)
@@ -511,15 +563,6 @@ void wait_cp0(void)
 
 
 
-void call_nv_restore(void)
-{
-    W();
-    if (config[CFG_DB_CALC_N_OP] & DB_NV_RESTORE_N_CMD) nv_restore();
-    else {
-        W();printf("  Disabled nv_restore() from keybd.  config[DB_CALC_OP].5=1 to enable!");
-    }
-    W();
-}
 
 
 /*
@@ -533,13 +576,27 @@ void call_nv_restore(void)
 |  Two values are saved/restored:
 |      int mtr1_st[MTR_POS_EC]
 |      int mtr2_st[MTR_POS_EC]
-|  Note: value of 0xFFFF (-1) is not allowed.
+|  Note: value of 0xFFFF (-1) is not allowed, since this
+|        would be confused with an erased location (FFFF).
 |        0x8000 (-37678) will be stored in place of -1
+|
+|  The restored values are compared against the stored
+|  checksum value, and if they don't agree, then errors
+|  are generated for each axis, since the position data
+|  is likely bad!
+|
+|  Note: do all updates here in such a way that interrupts
+|        are disabled while setting positions.  Don't let
+|        new encoder counts disrupt this process...
 |----------------------------------------------------------------
 */
 void nv_restore(void)
 {
+#if ENB_POS_CHKSUM
+    xdata WORD i, j, k, m;
+#else
     xdata WORD i, j, k;
+#endif
 
     W();
 
@@ -549,11 +606,56 @@ void nv_restore(void)
     PSCTL = 0x00;     /* access normal CODE space (disable scratchpad) */
 
     /* find first blank location */
-    for(i=0; i<256; i+=2) {
+#if ENB_POS_CHKSUM  // V0.29
+    for(i=0; i<256; i+=3) {
         if(nv_dat_rd[i] == 0xFFFF)
             break;
     }
 
+    if(i < 3) {  /* buffer is currently empty (all FF's) */
+        /* no values found - assume buffer never stored... */
+        j = 0;   // mtr1
+        k = 0;   // mtr2
+        m = 0;   // will cause error below..
+    }
+    else {
+        /* recover NV values */
+        j = nv_dat_rd[i-3];
+        if (j == 0x8000)  // Converting -32768 to -1
+            j = 0xFFFF;
+        k = nv_dat_rd[i-2];
+        if (k == 0x8000)  // Converting -32768 to -1
+            k = 0xFFFF;
+        m = nv_dat_rd[i-1];        // checksum
+    }
+
+    // Now j, k hold positions to restore
+    // m holds stored checksum
+
+    if(i <= 253){  /* is there room for 1 more? */
+        /* remember where to store next values */
+        nv_nxt_ndx = i;
+    }
+    else{   /* buffer is full.  So it's time to erase the buffer. */
+        nv_erase();    // now: nv_nxt_ndx = 0
+    }
+
+    // check checksum...
+    if(m != ~(j+k)){
+        W();printf("\nError Restoring Positions: ");
+        nv_pos_err = 1;  // declare ERR_POS_LOST (see: update_motor_position())
+    }
+    else {
+        W();printf("\nRestored: ");
+    }
+    W();printf("M1_EC:%d M2_EC:%d chk:%d ndx:%bu", j, k, m, nv_nxt_ndx);
+    W();
+
+#else       // old logic without checksum..
+    for(i=0; i<256; i+=2) {
+        if(nv_dat_rd[i] == 0xFFFF)
+            break;
+    }
     if(i < 2) {  /* buffer is currently empty (all FF's) */
         /* no values found - assume buffer never stored... */
         ea_flg = EA;
@@ -582,15 +684,16 @@ void nv_restore(void)
         nv_nxt_ndx = i;
     }
     else{   /* buffer is full.  So it's time to erase the buffer. */
-        nv_erase();
+        nv_erase();    // now: nv_nxt_ndx = 0
     }
-
     W();printf("\nRestored M1_EC:%d M2_EC:%d from NV.  Next storage @ nv_nxt_ndx:%bu",
                                                         j, k, nv_nxt_ndx);
-    W(); 
+    W();
+#endif
 
 
-    // Zero the Encoder counters.  
+
+    // Zero the Encoder counters.
     // All changes from here are incremental.
     ea_flg = EA;
     EA = 0;
@@ -598,9 +701,14 @@ void nv_restore(void)
     TMR3 = 0;  //TMR3 = mtr1_st[MTR_POS_EC];
     SFRPAGE = TMR4_PAGE;//Port SFR's on Timer/Counter#4's page (0x2)
     TMR4 = 0;  //TMR4 = mtr2_st[MTR_POS_EC];
+
+    // Set Positions (inside EA=0 to ensure no extra updates here..)
+    mtr1_st[MTR_POS_EC] = j;
+    mtr2_st[MTR_POS_EC] = k;
+
     EA = ea_flg;
 
-    SFRPAGE = LEGACY_PAGE;        //Port SFR's on  page (0x0)
+    SFRPAGE = LEGACY_PAGE;        //Port SFR's on page (0x0)
 }
 
 /*
@@ -615,25 +723,32 @@ void nv_restore(void)
 |  A 512 byte FLASH sector is used for storage.   Each store
 |  operation will store the values in the next free locations.
 |
+|  Note: location is saved to index loation: nv_nxt_ndx.
+|  This location must be already erased.
+|
+|  nv_nxt_ndx is advanced.
 |----------------------------------------------------------------
 */
 void nv_save(void)
 {
-    ea_flg = EA;
+    // calling routine should have already disabled interrupts!
     EA = 0;         // Hold off interrupts during this wildness.
 
-    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)   BLINK_LED_N=0; // CP0_isr
+    // do we need a watchdog strobe here???
+
+    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)
+        BLINK_LED_N=0; // CP0_isr
     SFRPAGE = 0;
     FLSCL = 0x81;   // Enable FLASH erase/writes from software application.
     PSCTL = 0x01;   // Enable FLASH write only (SFLE=0,PSEE=0,PSWE=1).
                     //
-                    //      IMPORTANT NOTE:
-                    //      When PSWE=1, a MOVX write operation will
-                    //      write to FLASH instead of XDATA.
-                    //      Therefore, no XDATA variable (eg. nv_nxt_ndx)
-                    //      should be updated while PSWE=1.  However, it's okay
-                    //      to read an XDATA variable (eg. mtr1_st[MTR_POS_EC]).
-                    //
+    //      IMPORTANT NOTE:
+    //      When PSWE=1, a MOVX write operation will
+    //      write to FLASH instead of XDATA.
+    //      Therefore, no XDATA variable (eg. nv_nxt_ndx)
+    //      should be updated while PSWE=1.  However, it's okay
+    //      to read an XDATA variable (eg. mtr1_st[MTR_POS_EC]).
+    //
 
     /*
      |  Write 16-bit values into NV memory.
@@ -649,39 +764,149 @@ void nv_save(void)
     else
         nv_dat_wr[nv_nxt_ndx+1] = mtr2_st[MTR_POS_EC];
 
+#if ENB_POS_CHKSUM
+    // store check value
+    nv_dat_wr[nv_nxt_ndx+2] = ~(mtr1_st[MTR_POS_EC]+mtr2_st[MTR_POS_EC]);
+#endif
+
     PSCTL = 0x00;       // Disable FLASH write (SFLE=0,PSEE=0,PSWE=0)
     FLSCL = 0x80;       // Disable access to FLASH from appl. software (FLWE=0)*/
 
+#if ENB_POS_CHKSUM
+    nv_nxt_ndx += 3;    // Location for the next saving operation.
+                        // Writing to XDATA is legal only after PSWE=0.
+#else
     nv_nxt_ndx += 2;    // Location for the next saving operation.
                         // Writing to XDATA is legal only after PSWE=0.
+#endif
 
-    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)   BLINK_LED_N=1; // CP0_isr
-    EA = ea_flg;        /* restore EA */
+    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)
+        BLINK_LED_N=1; // CP0_isr
+
+
+    // calling routine must restore interrupts
+
 }
+
+
+/*
+|----------------------------------------------------------------
+|   NV_SET()  -  write value to NV Save buffer
+|  This routine is used for debug purposes to write directly
+|  into the nv save buffer.
+|----------------------------------------------------------------
+*/
+void nv_set(BYTE addr, int val)
+{
+    ea_flg = EA;
+    EA = 0;
+    SFRPAGE = 0;
+    FLSCL = 0x81;   // Enable FLASH erase/writes from software application.
+    PSCTL = 0x01;   // Enable FLASH write only (SFLE=0,PSEE=0,PSWE=1).
+    nv_dat_wr[addr] = val;
+    PSCTL = 0x00;       // Disable FLASH write (SFLE=0,PSEE=0,PSWE=0)
+    FLSCL = 0x80;       // Disable access to FLASH from appl. software (FLWE=0)*/
+    EA = ea_flg;
+
+    W();printf("\nnv_set addr:%bu val:%d", addr, val);
+}
+
 
 /*
 |----------------------------------------------------------------
 |   NV_STORE()  -  store EC values in NV buffer
+|
+|   This routine is called from various routines to save the
+|   current motor positions into NV.
+|    1)  After moves complete
+|    2)  From debug command
+|    3)  During calibration commands
+|    4)  Shutdown() {software reset and exit to boot}
+|
+|   Note: this routine will erase buffer if it would end up
+|   being full after the store.  We always want to leave at
+|   least one location empty in buffer to support power fail
+|   storage.
+|
+|   Note: care is taken here to ensure interrupts are disabled
+|         during save and that no position updates (due to
+|         encoder ticks) occur during save.
 |----------------------------------------------------------------
 */
 void nv_store(void)
 {
+#if ENB_POS_CHKSUM
+    xdata WORD x, y, z;
+
 
     /* Don't let buffer be full after this operation, so
      | if it is, then erase and then store at beginning.
-     | Always leave room for power down to store one more set. 
+     | Always leave room for power down to store one more set.
+     | i.e. loc 252-254 must always be erased after
+     |      exiting here.
+     */
+    if(nv_nxt_ndx > 249){ /* room for one more? */
+        W();nv_erase();   // now: nv_nxt_ndx = 0
+    }
+
+
+    // grab current positions to check later...
+    // don't allow encoder updates until save is done..
+    ea_flg = EA;
+    EA = 0;
+    x = mtr1_st[MTR_POS_EC];
+    y = mtr2_st[MTR_POS_EC];
+    z = ~(x+y);   // checksum
+    W();nv_save();
+    EA = ea_flg;    // re-enable after save is done..
+
+    W();printf("\nnv_store: M1_EC:%d M2_EC:%d chk:%d ndx:%bu ",
+        x, y, z, nv_nxt_ndx);
+
+    // verify values stored match our current position..
+    //   (ie NV isn't corrupted)
+    if(x == 0xFFFF)
+        x = 0x8000;
+    if(nv_dat_rd[nv_nxt_ndx-3] != x){
+        W();printf("\nsave_err0: %d should be %d", nv_dat_rd[nv_nxt_ndx-3], x);
+        nv_pos_err = 1;  // declare ERR_POS_LOST;
+    }
+
+    if(y == 0xFFFF)
+        y = 0x8000;
+    if(nv_dat_rd[nv_nxt_ndx-2] != y){
+        W();printf("\nsave_err1: %d should be %d", nv_dat_rd[nv_nxt_ndx-2], y);
+        nv_pos_err = 1;  // declare ERR_POS_LOST;
+    }
+
+    if(nv_dat_rd[nv_nxt_ndx-1] != z){
+        W();printf("\nsave_err2: %d should be %d", nv_dat_rd[nv_nxt_ndx-1], z);
+        nv_pos_err = 1;  // declare ERR_POS_LOST;
+    }
+    W();
+
+#else  // old non-checksum verison
+    /* Don't let buffer be full after this operation, so
+     | if it is, then erase and then store at beginning.
+     | Always leave room for power down to store one more set.
+     | i.e. loc 254 and 255 must always be erased after
+     |      exiting here.
      */
     if(nv_nxt_ndx >= 254){ /* buffer now full? */
         W();nv_erase();
-        W();nv_save(); 
-    }        
-    else{  
         W();nv_save();
     }
-    W();printf("\nnv_store: M1_EC:%d M2_EC:%d nv_nxt_ndx:%bu ", 
+    else{
+        W();nv_save();
+    }
+
+    W();printf("\nnv_store: M1_EC:%d M2_EC:%d nv_nxt_ndx:%bu ",
         mtr1_st[MTR_POS_EC], mtr2_st[MTR_POS_EC], nv_nxt_ndx);
+#endif
+
 
 }
+
 
 /*
 |----------------------------------------------------------------
@@ -693,10 +918,14 @@ void nv_store(void)
 |----------------------------------------------------------------
 */
 void nv_erase(void){
+
+    W();printf("\nnv_erase");             // added V.27
     ea_flg = EA;
     EA = 0;         // Hold off interrupts during this wildness.
-    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)   BLINK_LED_N=0; // CP0_isr
+    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)
+        BLINK_LED_N=0; // CP0_isr
 
+    SFRPAGE = 0;    // V0.29 - (otherwise erase didn't work!)
     FLSCL = 0x81;   // Enable FLASH erase/writes from appl. software
     PSCTL = 0x03;   // Enable FLASH erase/write (SFLE=0,PSEE=1,PSWE=1).
     nv_dat_wr[0] = 0x00;   // Dummy write to initiate sector erase.
@@ -704,7 +933,8 @@ void nv_erase(void){
     FLSCL = 0x80;       // Disable access to FLASH from appl. software (FLWE=0).
     nv_nxt_ndx = 0;     // Next store will be at beginning
 
-    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)   BLINK_LED_N=1; // CP0_isr
+    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP1)
+        BLINK_LED_N=1; // CP0_isr
     EA = ea_flg;
 }
 
@@ -1064,7 +1294,7 @@ void do_sw_reset(void)
     EA = 0;
 
     SFRPAGE = 0;
-    RSTSRC = 0x01;  /* force H/W reset */
+    RSTSRC = 0x03;  /* force H/W reset (V0.29 - Keep VDDMON enabled!) */
 }
 
 
@@ -1105,41 +1335,23 @@ void do_debug_exit(void)
  */
 void shut_down(void)  /* turn everything off */
 {
-//    xdata BYTE btemp, call_nv_save;
 
     BLINK_LED_N = 1;        // Turn off all LEDs for shut_down()
     COM_LED_N = 1;          // Turn off all LEDs for shut_down()
 
-#if 0   /* logic removed - doesn't work well */
-    if (nv_nxt_ndx==0 || nv_nxt_ndx==1)
-        btemp  = (BYTE)254;
-    else {
-        btemp  = (BYTE)nv_nxt_ndx;
-        btemp -= 0x02;
-    }
-    call_nv_save = 0x00;
-
-    if (nv_dat_wr[btemp]==0x8000  &&  mtr1_st[MTR_POS_EC]!=0xFFFF)
-        call_nv_save = 0x01;
-    else if (nv_dat_wr[btemp]!=mtr1_st[MTR_POS_EC])
-        call_nv_save = 0x01;
-    btemp++;
-    if (nv_dat_wr[btemp]==0x8000  &&  mtr2_st[MTR_POS_EC]!=0xFFFF)
-        call_nv_save = 0x01;
-    else if (nv_dat_wr[btemp]!=mtr2_st[MTR_POS_EC])
-        call_nv_save = 0x01;
-
-    if (call_nv_save) {
-        W();nv_store();
-    }
-#else
-    W();nv_store();
-#endif
-
+    W();nv_store();         // save motor positions
 
     M1_cntl = 0x00;         // Turn off motor H-bridge drivers
     M2_cntl = 0x00;
-    /* need to write to CPLD registers here??? */
+
+    // Turn OFF motors - if needed (V0.29)
+    if((M1_cntl_r & MTR_EN)
+      || (M2_cntl_r & MTR_EN)) {
+        wr_cpld(M1_CNTL, MTR_OFF);
+        wr_cpld(M2_CNTL, MTR_OFF);
+        pf_err_flg = 1;     // pfail occurred while running - declare fault on resume
+        // Note: this adds about 10usec.
+    }
 
 }
 
@@ -1243,7 +1455,9 @@ BYTE first_motor_id_with_CAN(void)
 
         case 0x00:  // Mtr#1&2 any axis (rotsw @ pos#0)
                     sw_drv_en = 1;     // With rotsw=0, no CAN msg controls DRV_EN
-                    COM_LED_N = 1;  //ver0.18_#4 turn off CAN Comm LED when rotsw is 0.
+                    if (!(config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIPS))  // unless used for blipping...
+                        COM_LED_N = 1;  //ver0.18_#4 turn off CAN Comm LED when rotsw is 0.
+
         default:
                     return(0x00);
     }
@@ -1348,10 +1562,18 @@ void print_for_T0isr_every_20ms(BYTE mtr_axis)
     }
 
 //  Print Flag PRT8A and PRT8B
-//          W();printf("\nm1 Stat:%04Xh c:%1bXh r:%d p:%d",
-//                              mtr_st[MTR_STATUS], M_cntl_r, Retry_Cnt, Mtr_Pos_mm);
+//  Equivalent Action is:
+//          W();printf("\nm1 Stat:%04Xh SC:%04bXh Ev:%d P=%d GP=%d",
+//                              mtr_st[MTR_STATUS],
+//                              ((int)M1_cntl) | (((int)M1_stat) << 8),
+//                              mtr_st[MTR_IN_POS_EVENTS],
+//                              mtr_st[MTR_POS_EC],         // optional mm
+//                              mtr_st[MTR_GOTO_POS_EC]     // optional mm
+//                    );
+//
+
 //            OR
-//          W();printf("\nm2 Stat:%04Xh c:%1bXh r:%d p:%d",
+//          W();printf("\nm2 Stat:%04Xh SC:%04bXh r:%d p:%d",
 //                              mtr_st[MTR_STATUS], M_cntl_r, Retry_Cnt, Mtr_Pos_mm);
     if (mtr1_st[GBLp_DB_PRT] & DBPRT_CIRC_BUFF_PRT) {
         if (mtr_axis) {
@@ -1378,6 +1600,9 @@ void print_for_T0isr_every_20ms(BYTE mtr_axis)
             W();printf(         "P=%d ",     mprt_data[itemp++]);       // MPRT_Data#4
             W();printf(         "GP=%d ",    mprt_data[itemp++]);       // MPRT_Data#5
           //W();printf(         "??=%d ",    mprt_data[itemp++]);       // MPRT_Data#6
+#if ENB_EVT_TEST            /* special test for HOME EVENT debugging */
+            W();printf(         "cnt:%u ", home_rise_cnt);
+#endif
             if (mprt_data[MPRT_BUFFER_OVERRUN]) printf("OVR");
             EA = 0;
             mprt_data[MPRT_NEXT_OUT_PTR]++;
