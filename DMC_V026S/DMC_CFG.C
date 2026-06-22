@@ -1,7 +1,7 @@
 /*
 |=========================================================================
 |
-|  DMC_CFG.C   5/08/03  - config routines for DMC
+|  DMC_CFG.C   5/04/04  - config routines for DMC
 |
 |  Config Menu Routines.  These routines provide a mechanism for
 |  non-volatile storage and control of configuration items.
@@ -224,16 +224,13 @@ void cfg_util(void)
         W();printf("\nOK to load entire CONFIG with defaults? (Y/N): ");
         while (!RI0) W();   c=getchar();    //ver0.19_#1
         if(c == 'Y' || c == 'y'){
-            W();printf("\nLoading CONFIG defaults...");
-            for(addr=0; addr<CONFIG_SIZE-1; addr++)
-                config[addr] = cfg_def[addr];
-            W();cfg_save();  /* copy to FLASH sector */
+            cfg_load_def();
         }
     }
     else if(c == '3'){
         W();printf("\nValues which differ from default...");
         c = 0;
-        for(addr=0; addr<CONFIG_SIZE-1; addr++){
+        for(addr=0; addr<CONFIG_SIZE; addr++){
             if(config[addr] != cfg_def[addr]){
                 W();printf("\nLoc:%2bd Value:% 6d [%04X]  Default:% 6d [%04X]",
                     addr, config[addr], config[addr], cfg_def[addr], cfg_def[addr]);
@@ -264,41 +261,45 @@ void cfg_util(void)
 |   Flash memory.   The flash sector is first erased, and then
 |   all values are copied.
 |
-|   Note#1: This routine requires approx 20msec to complete and
+|   Note#1: This routine requires approx 50msec to complete and
 |           interrupts are disabled during operation.
-|   Note#2: FLASH memory will be updated only if power supply voltage
-|           is above 18V (24V nominal)
 |--------------------------------------------------------------------
 */
 void cfg_save(void)
 {
     BYTE i;     /* must be internal data (non-xdata) */
 
-    if (mon_24 >= 180) {    //ver0.18_#2 NV_Writes if 24V supply is >= 18.0V
-        SFRPAGE = 0;
-        FLSCL = 0x81;   /* enable FLASH read/writes */
-        PSCTL = 0x04;   /* SFLE=1 - enable scratchpad flash access */
 
-        EA = 0;   /* hold off interrupts during this wildness */
-        PSCTL = 0x07;   /* SFLE=1, PSEE=1, PSWE=1 - enable Erase */
-        cfg_dat_wr[0] = 0x00;   /* dummy write to initiate sector erase */
-        PSCTL = 0x05;   /* disable flash erase, allow write */
+    ea_flg = EA;
+    EA = 0;   /* don't let anything interrupt us here (including CP0 pwr down) */
+    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP3)  BLINK_LED_N=0; // cfg_save()
 
-        W();
-        /* copy all values from config[] into FLASH sector */
-        for(i=0; i<CONFIG_SIZE; i++){
-            // Caution! - here we can read normal xdata locations (i.e. config[])
-            // but writes are directed to flash instead of xdata.  These
-            // memories overlap in this mode.
-            if(config[i] != 0xFFFF)
-                cfg_dat_wr[i] = config[i];
-        }
+    SFRPAGE = 0;
+    FLSCL = 0x81;   /* enable FLASH read/writes */
+    PSCTL = 0x04;   /* SFLE=1 - enable scratchpad flash access */
 
-        PSCTL = 0x00;    /* SFLE=0 - disable scratchpad access */
-        FLSCL = 0x80;    /* disable access to FLASH */
-        EA = 1;
-        W();printf("\nConfig saved by cfg_save().");
+    PSCTL = 0x07;   /* SFLE=1, PSEE=1, PSWE=1 - enable Erase */
+    cfg_dat_wr[0] = 0x00;   /* dummy write to initiate sector erase */
+    PSCTL = 0x05;   /* disable flash erase, allow write */
+
+    W();
+    /* copy all values from config[] into FLASH sector */
+    for(i=0; i<CONFIG_SIZE; i++){
+        // Caution! - here we can read normal xdata locations (i.e. config[])
+        // but writes are directed to flash instead of xdata.  These
+        // memories overlap in this mode.
+        if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP3)  BLINK_LED_N=1; // cfg_save()
+        if(config[i] != 0xFFFF)
+            cfg_dat_wr[i] = config[i];
+        if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP3)  BLINK_LED_N=0; // cfg_save()
     }
+
+    PSCTL = 0x00;    /* SFLE=0 - disable scratchpad access */
+    FLSCL = 0x80;    /* disable access to FLASH */
+    if (config[CFG_DB_CALC_N_OP] & DB_MTR_CTRL_BLIP3)  BLINK_LED_N=1; // cfg_save()
+    EA = ea_flg;
+    W();printf("\nConfig saved by cfg_save().");
+
 }
 
 
@@ -329,7 +330,29 @@ void cfg_init(void)
     PSCTL = 0x00;    /* SFLE=0 - disable scratchpad access */
     FLSCL = 0x80;    /* disable access to FLASH */
 
-    EA = ea_flg;       /* do this later! */
+
+    /* If CFG Version is different - force autoload of all defaults */
+    if(config[CFG_VERS] != cfg_def[CFG_VERS]){
+        cfg_load_def();
+    }
+
+    EA = ea_flg;       
+}
+
+/*
+|--------------------------------------------------------------------
+|  CFG_LOAD_DEF()  - load NV Defaults
+|--------------------------------------------------------------------
+*/
+void cfg_load_def(void)
+{
+    BYTE addr;
+
+    W();printf("\nLoading CONFIG defaults (VERS:%d)...", cfg_def[CFG_VERS]);
+    for(addr=0; addr<CONFIG_SIZE-1; addr++) {  /* all except SERNO */
+       config[addr] = cfg_def[addr];
+    }
+    W();cfg_save();  /* copy to FLASH sector */
 }
 
 
