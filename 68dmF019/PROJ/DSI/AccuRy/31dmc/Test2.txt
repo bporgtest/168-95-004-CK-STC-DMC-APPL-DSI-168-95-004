@@ -1,0 +1,120 @@
+                Setup & Testing Procedures 68DMC units
+                ======================================
+
+Date:      March 26, 2004
+           AGA
+
+Project:   168-91-031
+
+Equipment: Power Harness
+           DC Motor w/ Cable
+           Encoder Cable
+           Serial Cable
+           Voltmeter
+           Variable Power Supply Unit (must supply 24V)
+           JTAG programming pod
+           Cygnal serial programming pod
+
+
+0. PREPARATION FOR TESTING
+   a) Turn on power supply unit (PSU) and adjust its output voltage to 24.0V (+/-0.1V)
+   b) Turn off PSU, short PSU terminals, turn on PSU, and adjust its current limit to 0.5A
+
+
+1. VISUAL INSPECTION
+   a) Orientation of ICs
+   b) Orientation of electrolytic caps
+   c) Positioning of connectors
+   d) Components that should not be fitted are: JB1, C3
+   e) Check DMC unit for shorts between power planes (J5.1 for 3.3V, F3 for 5V, F1 for 24V) 
+   f) Check DMC unit for shorts between power planes and Ground plane (TP1 for Ground)
+
+
+2. ELECTRICAL INSPECTION
+   a) Turn off power supply unit (PSU) and then plug power harness to DMC unit and PSU.
+   b) Turn on PSU and verify that +24VM LED (D26) is turned on (green light).
+   c) Check Motor_24V (measure voltage b/n TP3 and TP1) 
+   d) Check Ckt_24V (measure voltage b/n F1 and TP1) 
+   e) Check 5V (measure voltage b/n F3 and TP1)
+   f) Check 3.3V (measure voltage b/n J5.1 and TP1)
+   g) Check PSU current (must read <= 0.1A)
+   
+ 
+3. PROGRAMMING CPLD & C8051F041
+   a) Program DMC.jed file (12-30-03, 4:05am, cksum=A5E8hex) into CPLD
+        1. Plug JTAG programming pod into DMC's J5
+        2. Run Xilinx JTAG programmer
+        3. Select Program from Operations menu 
+   b) Program 68DMB.omf file (1-20-04  11:30am) into C8051F041
+        1. Plug Cygnal programming pod into DMC's J4
+        2. Run Cygnal tool, select 68DMB.wsp project
+        3. Disconnect, Connect, Download
+   c) Unplug all JTAG programming pods from DMC.
+   d) Recycle power and verify that BLINK LED is flashing.
+ 
+ 
+4. DOWNLOADING APPLICATION
+   a) Plug serial cable into DMC and PC (running Xtalk or HyperTerminal)
+   b) Cycle power and observe PC screen.
+   c) Download 68DMC019.hex (03-??-04, ?:??am, cksum=????hex) into C8051F041's flash memory
+        1. Run XTALK or HYPERTERMINAL on PC
+        2. Use serial cable for downloading
+   d) Put DMC's rotary switch at position #0 and type 'G' to run
+   e) Cycle rotary switch through all positions and observe PC screen
+   f) Download non-volatile defaults:  type "U 2 Y"   (ignore spaces)
+   g) Set DMC's serial number:
+        1. Type "U 1 63<cr> <ser#><cr> <esc><esc>"  (ignore spaces)
+        2. Verify serial number with '?' command
+          
+   
+5. TESTING DMC HARDWARE
+   a) Unplug PSU from DMC unit.
+      Adjust PSU's current limit from 0.5A to 1.0A (see PREPARATION(0b) for procedure)
+   b) Plug PSU into DMC unit, set rotary switch to 0 and turn on power.
+   c) Verify config defaults by typing "U 3" (ignore spaces)   
+   d) Type 'A' and verify the following:
+        1. DMC Board temperature is 25deg +/- 4deg      "Btemp: 25"
+        2. Heat Sink temperature is 25deg +/- 5deg      "HStemp: 28"
+        3. Voltage of circuit_24V is 24.0V +/- 0.5V     "M24:240"
+        4. Voltage of motor_24V is 24.0V +/- 0.5V       "M24M:240"
+        5. Identical circuit_24V and motor_24V voltages
+    
+   e) Type 'V' to enable Home_Sensor Testing
+        1. Plug home sensor cable into Motor#1's Sensor connector (J9)
+        2. Verify status message when sensor is blocked
+        2. Plug home sensor cable into Motor#2's Sensor connector (J12)
+        2. Verify status message when sensor is blocked
+
+   f) Type 'T' to enable Travel Limits (in preparation for motor interface tests)
+
+   g) Test motor#1 interface with 'M' cmd and verify results with 'A' cmd
+        1. Plug motor cable into Motor#1 connector (J6)
+        2. Type "M 0 2 255<cr> 255<cr>"  (ignore spaces)
+        3. Verify motor rotation,  PSU_I = 250mA +/-50mA,  and  Mtr1_I of 180mA +/-50mA
+        4. Halt motion by typing <space_bar> and verify Mtr1_I = 20mA +/-15mA
+        5. Reverse motor rotation by typing "M <cr> 2 -1<cr> -255<cr>"  (ignore spaces)
+        6. Halt motion by typing <space_bar> and and verify Mtr1_I = 20mA +/-15mA
+        7. Turn off driver by typing "M 0 0"  (ignore spaces) and verify Mtr1_I = 0mA
+
+   h) Test motor#2 interface with 'M' cmd and verify results with 'A' cmd
+        1. Plug motor cable into Motor#2 connector (J10)
+        2. Type "M 1 2 255<cr> 255<cr>"  (ignore spaces)
+        3. Verify motor rotation,  PSU_I = 250mA +/-50mA,  and  Mtr2_I of 180mA +/-50mA
+        4. Halt motion by typing <space_bar> and verify Mtr2_I = 20mA +/-15mA
+        5. Reverse motor rotation by typing "M <cr> 2 -1<cr> -255<cr>"  (ignore spaces)
+        6. Halt motion by typing <space_bar> and and verify Mtr2_I = 20mA +/-15mA
+        7. Turn off driver by typing "M 1 0"  (ignore spaces) and verify Mtr2_I = 0mA
+
+   c) Test motor#2 interface with 'M' cmd
+        1. Plug motor cable into Motor#2 connector (J10)
+        2. Type "M 1 2 255<cr> 255<cr>"  (ignore spaces)
+        3. Verify motor rotation (must move for a few seconds then stop)
+   d) Test Encoder interfaces
+        1. Plug encoder cable into encoder#1 connector J8
+        2. Type "<ctrl+A>"
+        3. Turn encoder shaft and observe "Pos_ewc" number (for motor#1) changing
+        4. Plug encoder cable into encoder#2 connector J11
+        5. Turn encoder shaft and observe "Pos_ewc" number (for motor#2) changing
+        
+   
+        

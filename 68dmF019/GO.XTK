@@ -1,0 +1,84 @@
+NAme     ""
+NUmber   ""
+ANswback On 
+APrefix  ATS0=1|
+ATten    Ins
+BReak    End     
+DEbug    Off  
+DPrefix  ATV0X4|~ATDT
+DSuffix  |
+EMulate  TVI920     
+EPath    ""
+FIlter   -------++++-++------------------
+POrt     2
+PWord    ""
+RDials   10 
+SWitch   Home    
+TImer    On 
+TUrnarnd Enter   
+VIdeo    CGA
+ACcept   Everything
+CWait    None
+DNames   200
+INfilter Off
+LFauto   Off
+LWait    None
+MOde     Call  
+BKsize   1  
+BLankex  Off
+CApture  Off
+COmmand  ETX (^C)
+DAta     8
+DUplex   Full
+FLow     ^S/^Q
+HAndshak Off
+LBreak   200
+OUtfiltr Off
+PArity   None
+PMode    2 (DOS)
+PRinter  Off
+SPeed    19200
+STop     2
+TAbex    Off
+UConly   Off
+FK 1 ""
+FK 2 ""
+FK 3 ""
+FK 4 CROSSTALK - XVI 
+FK 5 @CApture /|
+FK 6 @PRinter /|
+FK 7 @TYpe|
+FK 8 @CApture <24|
+FK 9 @SNap|
+FK 10 @SNap 24|
+FK S1 ""
+FK S2 ""
+FK S3 ""
+FK S4 ""
+FK S5 ""
+FK S6 ""
+FK S7 ""
+FK S8 ""
+FK S9 ""
+FK S10 ""
+FK C1 ""
+FK C2 ""
+FK C3 ""
+FK C4 ""
+FK C5 ""
+FK C6 ""
+FK C7 ""
+FK C8 ""
+FK C9 ""
+FK C10 ""
+FK A1 ""
+FK A2 ""
+FK A3 ""
+FK A4 ""
+FK A5 ""
+FK A6 ""
+FK A7 ""
+FK A8 ""
+FK A9 ""
+FK A10 ""
+GO Local
